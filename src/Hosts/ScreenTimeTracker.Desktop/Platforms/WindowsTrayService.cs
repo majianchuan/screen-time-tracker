@@ -135,13 +135,10 @@ public partial class WindowsTrayService : ITrayService, IDisposable
         }
     }
 
-    private async Task EnsureTrayIconCreatedAsync(int maxAttempts = 15, int delayMs = 1000)
+    private async Task EnsureTrayIconCreatedAsync(int delayMs = 1000)
     {
-        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        while (_shouldBeVisible)
         {
-            if (!_shouldBeVisible)
-                return;
-
             if (_trayIcon.IsCreated)
             {
                 _isVisible = true;
@@ -150,21 +147,36 @@ public partial class WindowsTrayService : ITrayService, IDisposable
 
             if (CanCreateTrayIcon())
             {
-                _trayIcon.Create();
-                _isVisible = true;
+                try
+                {
+                    _trayIcon.Create();
+                    _isVisible = true;
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // The taskbar can disappear between the probe and the actual
+                    // creation (for example while Explorer is restarting). Keep
+                    // retrying instead of leaving the app without any tray icon.
+                    LogTrayIconCreateFailed(_logger, ex);
+                }
             }
 
             await Task.Delay(delayMs);
         }
-
-        LogTrayIconCreationFailed(_logger, maxAttempts);
     }
 
     [LoggerMessage(
-        Level = LogLevel.Error,
-        Message = "Failed to create tray icon after {MaxAttempts} attempts. Taskbar was not ready."
+        Level = LogLevel.Warning,
+        Message = "Tray icon creation failed; retrying."
     )]
-    private static partial void LogTrayIconCreationFailed(ILogger logger, int maxAttempts);
+    private static partial void LogTrayIconCreateFailed(ILogger logger, Exception ex);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Failed to recreate tray icon after a taskbar restart; retrying."
+    )]
+    private static partial void LogTaskbarCreatedFailed(ILogger logger, Exception ex);
 
     private bool CanCreateTrayIcon()
     {
@@ -186,8 +198,8 @@ public partial class WindowsTrayService : ITrayService, IDisposable
     }
 
     [LoggerMessage(
-        Level = LogLevel.Information,
-        Message = "Test icon creation failed. Taskbar is not ready yet."
+        Level = LogLevel.Debug,
+        Message = "Tray icon probe failed; taskbar is not ready yet."
     )]
     private static partial void LogTestIconCreationFailed(ILogger logger, Exception ex);
 
@@ -195,17 +207,28 @@ public partial class WindowsTrayService : ITrayService, IDisposable
     {
         LogTaskbarCreated(_logger);
 
-        if (_trayIcon.IsCreated)
+        try
         {
-            _trayIcon.TryRemove();
+            if (_trayIcon.IsCreated)
+            {
+                _trayIcon.TryRemove();
+            }
+            if (_shouldBeVisible)
+            {
+                _trayIcon.Create();
+                _isVisible = true;
+            }
+            else
+                _isVisible = false;
         }
-        if (_shouldBeVisible)
+        catch (Exception ex)
         {
-            _trayIcon.Create();
-            _isVisible = true;
-        }
-        else
             _isVisible = false;
+            LogTaskbarCreatedFailed(_logger, ex);
+
+            if (_shouldBeVisible)
+                _ = EnsureTrayIconCreatedAsync();
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Taskbar created.")]
